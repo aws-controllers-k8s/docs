@@ -30,13 +30,30 @@ IAM Role Selector introduces the `IAMRoleSelector` CRD, which allows cluster adm
 1. **Source Account**: The AWS account where your ACK controller runs
 2. **Target Account**: The AWS account where you want to create/manage resources
 3. **Cross-account IAM role**: A role in the target account that trusts the source account
-4. **Feature enabled**: IAM Role Selector must be enabled via feature flag when installing ACK
-5. **IAMRoleSelector CRD installed**: Every controller chart ships the `IAMRoleSelector` CRD in its `crds/` directory, which Helm installs on `helm install` only, never on `helm upgrade`. If the controller was installed before the CRD existed and upgraded since, apply the CRD from the chart:
+4. **Feature enabled**: The controller must run with `featureGates.IAMRoleSelector=true` and `enableCARM=false` (see [Enabling the Feature](#enabling-the-feature)). Complete prerequisites 5 and 6 before you enable it.
+
+The commands in prerequisites 5 and 6 use these variables:
+
+```bash
+export SERVICE=s3
+export ACK_SYSTEM_NAMESPACE=ack-system
+# The chart version of the controller, not the latest release. For an installed
+# controller, see the CHART column of `helm list -n $ACK_SYSTEM_NAMESPACE`.
+export RELEASE_VERSION=1.17.0
+```
+
+5. **Up-to-date IAMRoleSelector CRD**: Every controller chart ships the `IAMRoleSelector` CRD in its `crds/` directory. Helm creates it on `helm install` if the cluster does not have it yet, but never updates it, and `helm upgrade` does not create it either. Apply it from the chart before you enable the feature, and again after every controller install or upgrade. First check what would change:
    ```bash
-   helm pull oci://public.ecr.aws/aws-controllers-k8s/$SERVICE-chart --version=$RELEASE_VERSION --untar
-   kubectl apply -f $SERVICE-chart/crds/services.k8s.aws_iamroleselectors.yaml
+   helm pull oci://public.ecr.aws/aws-controllers-k8s/$SERVICE-chart --version=$RELEASE_VERSION \
+     --untar --untardir $SERVICE-$RELEASE_VERSION
+   kubectl diff -f $SERVICE-$RELEASE_VERSION/$SERVICE-chart/crds/services.k8s.aws_iamroleselectors.yaml
    ```
-6. **Cluster-wide read access to IAMRoleSelectors**: `IAMRoleSelector` is cluster-scoped, so the controller lists it across the cluster. With `installScope: cluster` (the default), the chart grants this. With `installScope: namespace`, the chart grants permissions only in the watched namespaces, and the controller cannot list IAMRoleSelectors. Grant it read access with a ClusterRole:
+   All ACK controllers in the cluster share this CRD, so applying it from an older chart downgrades it for all of them. If the diff removes fields, do not apply it. With several controllers installed, set `SERVICE` and `RELEASE_VERSION` to the one with the newest ACK runtime (its GitHub release notes name the runtime version). Then apply the CRD:
+   ```bash
+   kubectl apply -f $SERVICE-$RELEASE_VERSION/$SERVICE-chart/crds/services.k8s.aws_iamroleselectors.yaml
+   ```
+   With an outdated CRD, the API server drops the fields it does not know, with a warning at most. For example, without `resourceLabelSelector` (added in ACK runtime v0.57.0), a selector meant only for labeled resources also matches the unlabeled ones.
+6. **Cluster-wide read access to IAMRoleSelectors**: `IAMRoleSelector` is cluster-scoped, so the controller lists it across the cluster. With `installScope: cluster` (the default), the chart grants this. With `installScope: namespace`, the chart grants permissions only in the watched namespaces, and the controller cannot list IAMRoleSelectors. Grant read access with a ClusterRole to every controller installed this way:
    ```bash
    cat <<EOF | kubectl apply -f -
    apiVersion: rbac.authorization.k8s.io/v1
@@ -63,8 +80,17 @@ IAM Role Selector introduces the `IAMRoleSelector` CRD, which allows cluster adm
    EOF
    ```
 
+:::warning Complete prerequisites 5 and 6 before enabling the feature
+Without them, the controller does not see any `IAMRoleSelector`:
+
+- **Without the CRD**, the controller starts and its pod is Ready, but it reconciles every resource with its own role, in its own account. Only its log says so.
+- **Without read access**, the controller does not start: its pod never becomes Ready.
+
+Controllers built with an ACK runtime older than v0.69.0 start without read access too, and use their own role for every resource. They can also do so for a moment after each restart, until they have loaded the selectors. Upgrade them to a release with runtime v0.69.0 or later.
+:::
+
 :::warning Create selectors before the resources they map
-A resource reconciled while no `IAMRoleSelector` matches it is managed with the controller's own role, in the controller's account. A selector created later does not move it: reconciliation of that resource then fails with `Resource already exists in account ..., but the role used for reconciliation is in account ...`. Create the `IAMRoleSelector` before the resources it maps.
+A resource reconciled while no `IAMRoleSelector` matches it is managed with the controller's own role, in the controller's account. A selector for another account created later does not move it: reconciliation of that resource then fails with `Resource already exists in account ..., but the role used for reconciliation is in account ...`. Create the `IAMRoleSelector` before the resources it maps, and check that new resources have the `ACK.IAMRoleSelected` condition. To fix a resource created in the wrong account, see [Resource Already Exists in Another Account](#resource-already-exists-in-another-account).
 :::
 
 ### Step 1: Create Cross-Account IAM Role
@@ -239,16 +265,20 @@ To resolve conflicts, update or delete one of the conflicting selectors, or make
 
 ### Enabling the Feature
 
-IAM Role Selector must be enabled via feature flag when installing ACK:
+Complete [prerequisites](#prerequisites) 5 and 6 first. Then enable the feature gate and turn off CARM, which the charts enable by default:
 
 ```bash
-helm install -n ack-system ack-s3-controller \
+helm install --create-namespace -n ack-system ack-s3-controller \
   oci://public.ecr.aws/aws-controllers-k8s/s3-chart \
+  --set aws.region=us-west-2 \
+  --set enableCARM=false \
   --set featureGates.IAMRoleSelector=true
 ```
 
+For a controller that is already installed, set `enableCARM=false` and `featureGates.IAMRoleSelector=true` with `helm upgrade`.
+
 :::warning CARM Compatibility
-Enabling IAM Role Selector **disables CARM**. These features cannot be used together.
+IAM Role Selector and CARM cannot be used together, and enabling IAM Role Selector does not turn CARM off. You must set `enableCARM=false`: with both enabled, the controller exits at startup with `cannot enable feature gate 'IAMRoleSelector' when flag 'enable-carm' is set to true`.
 :::
 
 </TabItem>
@@ -364,7 +394,7 @@ spec:
 
 3. Remove namespace annotations
 4. Delete the CARM ConfigMap
-5. Enable IAM Role Selector feature flag
+5. Set `enableCARM=false` and `featureGates.IAMRoleSelector=true` on the controller
 
 </TabItem>
 </Tabs>
@@ -388,6 +418,31 @@ If resources aren't using the expected role:
 2. **Check conflicts**: Look for multiple matching selectors in resource status
 3. **Feature enabled**: Confirm `IAMRoleSelector` feature flag is set
 4. **Namespace labels**: Ensure label selectors match actual namespace labels
+
+### Resource Already Exists in Another Account
+
+`Resource already exists in account ..., but the role used for reconciliation is in account ...` means that the resource was created with a role in one account, and an `IAMRoleSelector` now maps it to a role in another. This usually happens when the resource was created before the selector.
+
+Since ACK runtime v0.69.0, the resource shows this error in its `ACK.Recoverable` condition. Older controllers only log it, and the resource keeps its previous conditions.
+
+While the selector matches the resource, deleting it does not work either: it stays in `Terminating`, and the AWS resource stays in the controller's account. To re-create the resource in the target account:
+
+1. Narrow the selector so that it matches every resource it maps except this one. For example, label the other resources, then select that label. Until step 3, label the new resources too:
+   ```bash
+   kubectl label bucket -n production my-other-bucket iam-role=production
+   kubectl patch iamroleselector production-account-config --type=merge \
+     -p '{"spec":{"resourceLabelSelector":{"matchLabels":{"iam-role":"production"}}}}'
+   ```
+   Delete the selector instead only if it maps no other resource. With ACK runtime v0.69.0 and earlier, a resource that no longer matches any selector is reconciled with the controller's own role, which can create a duplicate in the controller's account.
+2. Delete the resource with `kubectl delete`. This also deletes the AWS resource in the controller's account, with its data. To keep it, first set the [`retain` deletion policy](/guides/deletion-policy) on the resource and clean up in AWS yourself. A resource with a globally unique name, such as an S3 bucket, must be gone from the controller's account before you can re-create it under the same name.
+
+   If the resource was already in `Terminating`, the deletion completes on the controller's next retry, which can take over 15 minutes.
+3. Restore the selector:
+   ```bash
+   kubectl patch iamroleselector production-account-config --type=json \
+     -p '[{"op":"remove","path":"/spec/resourceLabelSelector"}]'
+   ```
+4. Create the resource again, and check that it has the `ACK.IAMRoleSelected` condition.
 
 ### Check Controller Logs
 
