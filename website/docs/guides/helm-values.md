@@ -322,7 +322,7 @@ Feature gates allow you to enable experimental or optional controller features.
 ### `featureGates.IAMRoleSelector`
 - **Type**: Boolean
 - **Default**: `false`
-- **Description**: Enable IAMRoleSelector for per-resource IAM role selection
+- **Description**: Enable IAMRoleSelector for per-resource IAM role selection. Requires `enableCARM: false`: the charts enable CARM by default, and the controller exits at startup if both are enabled.
 
 ## Example Configuration
 
@@ -375,6 +375,8 @@ tolerations:
     operator: "Equal"
     value: "controllers"
     effect: "NoSchedule"
+
+enableCARM: false # required by the IAMRoleSelector feature gate
 
 featureGates:
   IAMRoleSelector: true

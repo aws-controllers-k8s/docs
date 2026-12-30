@@ -32,22 +32,26 @@ Some controller Helm charts may override the runtime defaults in their `values.y
 Feature gates are configured when installing ACK controllers via Helm:
 
 ```bash
-helm install ack-s3-controller \
+helm install --create-namespace -n ack-system ack-s3-controller \
   oci://public.ecr.aws/aws-controllers-k8s/s3-chart \
+  --set aws.region=us-west-2 \
+  --set enableCARM=false \
   --set featureGates.IAMRoleSelector=true
 ```
 
 Multiple feature gates can be enabled:
 
 ```bash
-helm install ack-s3-controller \
+helm install --create-namespace -n ack-system ack-s3-controller \
   oci://public.ecr.aws/aws-controllers-k8s/s3-chart \
+  --set aws.region=us-west-2 \
+  --set enableCARM=false \
   --set featureGates.IAMRoleSelector=true \
-  --set featureGates.TeamLevelCARM=true
+  --set featureGates.IgnoreFieldDrift=true
 ```
 
 :::warning CARM and IAMRoleSelector
-Enabling IAMRoleSelector disables CARM features. These features cannot be used together.
+IAMRoleSelector and CARM cannot be used together, and enabling IAMRoleSelector does not turn CARM off. The charts enable CARM by default, so set `enableCARM=false` too: with both enabled, the controller exits at startup. See the [IAMRoleSelector prerequisites](/guides/cross-account#prerequisites) before you enable it.
 :::
 
 ## Next Steps
