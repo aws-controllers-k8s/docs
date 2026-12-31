@@ -68,7 +68,7 @@ export RELEASE_VERSION=1.17.0
    apiVersion: rbac.authorization.k8s.io/v1
    kind: ClusterRoleBinding
    metadata:
-     name: ack-$SERVICE-controller-iamroleselectors-reader
+     name: ack-$SERVICE-controller-$ACK_SYSTEM_NAMESPACE-iamroleselectors-reader
    roleRef:
      apiGroup: rbac.authorization.k8s.io
      kind: ClusterRole
@@ -275,7 +275,18 @@ helm install --create-namespace -n ack-system ack-s3-controller \
   --set featureGates.IAMRoleSelector=true
 ```
 
-For a controller that is already installed, set `enableCARM=false` and `featureGates.IAMRoleSelector=true` with `helm upgrade`.
+For a controller that is already installed, use `helm upgrade` with the chart version it runs now (`RELEASE_VERSION` from the [prerequisites](#prerequisites)):
+
+```bash
+helm upgrade -n ack-system ack-s3-controller \
+  oci://public.ecr.aws/aws-controllers-k8s/s3-chart \
+  --version=$RELEASE_VERSION \
+  --reuse-values \
+  --set enableCARM=false \
+  --set featureGates.IAMRoleSelector=true
+```
+
+Without `--reuse-values`, Helm resets the values you set at install time, such as `aws.region`, to the chart defaults. Without `--version`, it also upgrades the controller to the latest chart.
 
 :::warning CARM Compatibility
 IAM Role Selector and CARM cannot be used together, and enabling IAM Role Selector does not turn CARM off. You must set `enableCARM=false`: with both enabled, the controller exits at startup with `cannot enable feature gate 'IAMRoleSelector' when flag 'enable-carm' is set to true`.
@@ -425,9 +436,11 @@ If resources aren't using the expected role:
 
 Since ACK runtime v0.69.0, the resource shows this error in its `ACK.Recoverable` condition. Older controllers only log it, and the resource keeps its previous conditions.
 
+With ACK runtime versions newer than v0.69.0, the same error also appears when a resource was created through a selector and no longer matches any, for example because the selector was deleted ([runtime#297](https://github.com/aws-controllers-k8s/runtime/pull/297)). The role in the error is then in the controller's account. Do not re-create the resource in this case, restore the selector.
+
 While the selector matches the resource, deleting it does not work either: it stays in `Terminating`, and the AWS resource stays in the controller's account. To re-create the resource in the target account:
 
-1. Narrow the selector so that it matches every resource it maps except this one. For example, label the other resources, then select that label. Until step 3, label the new resources too:
+1. Narrow the selector so that it matches every resource it maps except this one. For example, label the other resources, then select that label. Until step 3, label the new resources too. If the selector already has a `resourceLabelSelector`, save its value first, you need it in step 3:
    ```bash
    kubectl label bucket -n production my-other-bucket iam-role=production
    kubectl patch iamroleselector production-account-config --type=merge \
@@ -442,6 +455,7 @@ While the selector matches the resource, deleting it does not work either: it st
    kubectl patch iamroleselector production-account-config --type=json \
      -p '[{"op":"remove","path":"/spec/resourceLabelSelector"}]'
    ```
+   If the selector had a `resourceLabelSelector` before step 1, put the original value back instead. Without it, the selector matches more resources than before.
 4. Create the resource again, and check that it has the `ACK.IAMRoleSelected` condition.
 
 ### Check Controller Logs
